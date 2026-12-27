@@ -20,4 +20,6 @@ jobs:
       - name: release
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "v${{ github.run_number }}" "$(find . -name app-debug.apk | head -n 1)" --title "Quran App" --notes "APK" --latest
+        run: |
+          cp "$(find . -name app-debug.apk | head -n 1)" Tilawa.apk
+          gh release create "v${{ github.run_number }}" Tilawa.apk --title "Tilawa" --notes "تلاوة" --latest
