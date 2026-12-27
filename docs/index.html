@@ -84,16 +84,19 @@
       height: 84px;
       margin: 0 auto 18px;
       border-radius: 24px;
-      background: linear-gradient(145deg, var(--emerald-700), var(--emerald-950));
+      background: #0B4836;
       border: 1.5px solid rgba(226, 190, 88, 0.55);
       display: grid;
       place-items: center;
+      overflow: hidden;
       box-shadow: 0 12px 28px rgba(0, 0, 0, 0.35), inset 0 1px 0 rgba(255, 255, 255, 0.14);
     }
 
-    .emblem svg {
-      width: 48px;
-      height: 48px;
+    .emblem img {
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      display: block;
     }
 
     .title {
@@ -291,12 +294,11 @@
 <body>
   <main class="page">
     <section class="hero" aria-labelledby="app-title">
-      <div class="emblem" aria-hidden="true">
-        <svg viewBox="0 0 64 64" fill="none" xmlns="http://www.w3.org/2000/svg">
-          <path d="M32 6L39.5 16.5L52 15L50.5 27.5L60 32L50.5 36.5L52 49L39.5 47.5L32 58L24.5 47.5L12 49L13.5 36.5L4 32L13.5 27.5L12 15L24.5 16.5L32 6Z" stroke="#e2be58" stroke-width="2" fill="rgba(226,190,88,0.12)" />
-          <path d="M37 20C29.5 20.5 24 26 24 32C24 38 29.5 43.5 37 44C30.8 45.2 24.5 42.3 21.8 36.8C19.1 31.3 20.8 24.6 25.9 21.2C29.1 19 33.2 18.6 37 20Z" fill="#f0d889" />
-          <circle cx="40.5" cy="27" r="2.2" fill="#f0d889" />
-        </svg>
+      <div class="emblem">
+        <img
+          src="https://raw.githubusercontent.com/M267W/quran-app/main/app/src/main/res/drawable/ic_launcher_emblem.png"
+          alt="تلاوة | Tilawa"
+        />
       </div>
 
       <h1 id="app-title" class="title">تلاوة <span class="sep">|</span> Tilawa</h1>
