@@ -114,8 +114,17 @@ data class MainUiState(
     val completedDownloadsGrouped: Map<Int, List<DownloadEntity>>
         get() = downloads
             .filter { it.status == DownloadStatus.COMPLETED }
-            .sortedWith(compareBy({ it.reciterName }, { it.moshafId }, { it.surahId }))
             .groupBy { it.reciterId }
+            .mapValues { (_, items) ->
+                items.sortedWith(compareBy({ it.surahId }, { it.moshafId }))
+            }
+            .entries
+            .sortedBy { (rid, items) ->
+                val displayName = reciters.firstOrNull { it.id == rid }?.name
+                    ?: items.first().reciterName
+                QuranUrlBuilder.normalizeForSearch(displayName)
+            }
+            .associate { it.key to it.value }
 
     val internalCompletedCount: Int
         get() = downloads.count {
@@ -356,10 +365,14 @@ class TilawaViewModel(
         }
     }
 
-    fun playDownloadedGroup(reciterDownloads: List<DownloadEntity>, startKey: String) {
-        val valid = reciterDownloads
-            .filter { it.status == DownloadStatus.COMPLETED && downloadManager.isLocalUriAccessible(it.localUri) }
-            .sortedWith(compareBy({ it.moshafId }, { it.surahId }))
+    fun playDownloadedForReciter(reciterId: Int, startKey: String) {
+        val valid = uiState.value.downloads
+            .filter {
+                it.reciterId == reciterId &&
+                    it.status == DownloadStatus.COMPLETED &&
+                    downloadManager.isLocalUriAccessible(it.localUri)
+            }
+            .sortedWith(compareBy({ it.surahId }, { it.moshafId }))
         if (valid.isEmpty()) return
 
         val tracks = valid.map { d ->

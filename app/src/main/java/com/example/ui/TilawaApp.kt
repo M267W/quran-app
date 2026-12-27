@@ -87,6 +87,7 @@ import kotlinx.coroutines.launch
 import com.example.ui.screens.DownloadsScreen
 import com.example.ui.screens.FavoritesScreen
 import com.example.ui.screens.ReciterDetailScreen
+import com.example.ui.screens.ReciterDownloadsDetailScreen
 import com.example.ui.screens.RecitersScreen
 import com.example.ui.screens.SettingsScreen
 import com.example.ui.theme.TilawaTheme
@@ -117,6 +118,7 @@ fun TilawaApp(viewModel: TilawaViewModel) {
 
     var currentTab by rememberSaveable { mutableStateOf(TilawaTab.RECITERS) }
     var selectedReciterId by rememberSaveable { mutableStateOf<Int?>(null) }
+    var selectedDownloadReciterId by rememberSaveable { mutableStateOf<Int?>(null) }
     var showPlayerSheet by rememberSaveable { mutableStateOf(false) }
 
     val snackbarHostState = remember { SnackbarHostState() }
@@ -214,11 +216,12 @@ fun TilawaApp(viewModel: TilawaViewModel) {
                                     windowInsets = WindowInsets(0, 0, 0, 0)
                                 ) {
                                     TilawaTab.entries.forEach { tab ->
-                                        val selected = selectedReciterId == null && currentTab == tab
+                                        val selected = selectedReciterId == null && selectedDownloadReciterId == null && currentTab == tab
                                         NavigationBarItem(
                                             selected = selected,
                                             onClick = {
                                                 selectedReciterId = null
+                                                selectedDownloadReciterId = null
                                                 currentTab = tab
                                             },
                                             icon = {
@@ -267,11 +270,12 @@ fun TilawaApp(viewModel: TilawaViewModel) {
                             ) {
                                 Spacer(modifier = Modifier.weight(1f))
                                 TilawaTab.entries.forEach { tab ->
-                                    val selected = selectedReciterId == null && currentTab == tab
+                                    val selected = selectedReciterId == null && selectedDownloadReciterId == null && currentTab == tab
                                     NavigationRailItem(
                                         selected = selected,
                                         onClick = {
                                             selectedReciterId = null
+                                            selectedDownloadReciterId = null
                                             currentTab = tab
                                         },
                                         icon = {
@@ -345,6 +349,7 @@ fun TilawaApp(viewModel: TilawaViewModel) {
 
                                 Box(modifier = Modifier.weight(1f)) {
                                     val detailId = selectedReciterId
+                                    val dlReciterId = selectedDownloadReciterId
                                     if (detailId != null) {
                                         val reciter = uiState.reciters.firstOrNull { it.id == detailId }
                                         ReciterDetailScreen(
@@ -363,6 +368,23 @@ fun TilawaApp(viewModel: TilawaViewModel) {
                                             onPauseDownload = viewModel::pauseDownload,
                                             onResumeDownload = viewModel::resumeDownload,
                                             onDeleteDownload = viewModel::deleteDownload,
+                                            contentBottomPadding = screenBottomPad
+                                        )
+                                    } else if (dlReciterId != null) {
+                                        val reciterDownloads = uiState.completedDownloadsGrouped[dlReciterId].orEmpty()
+                                        val reciterName = uiState.reciters.firstOrNull { it.id == dlReciterId }?.name
+                                            ?: reciterDownloads.firstOrNull()?.reciterName
+                                            ?: strings.unknownReciter
+                                        ReciterDownloadsDetailScreen(
+                                            reciterId = dlReciterId,
+                                            reciterName = reciterName,
+                                            downloads = reciterDownloads,
+                                            currentPlayingKey = playback.currentTrack?.key,
+                                            isPlaying = playback.isPlaying,
+                                            onBack = { selectedDownloadReciterId = null },
+                                            onPlaySurah = viewModel::playDownloadedForReciter,
+                                            onDeleteDownload = viewModel::deleteDownload,
+                                            onDeleteAllForReciter = viewModel::deleteAllForReciter,
                                             contentBottomPadding = screenBottomPad
                                         )
                                     } else {
@@ -391,15 +413,12 @@ fun TilawaApp(viewModel: TilawaViewModel) {
 
                                                 TilawaTab.DOWNLOADS -> DownloadsScreen(
                                                     uiState = uiState,
-                                                    currentPlayingKey = playback.currentTrack?.key,
-                                                    isPlaying = playback.isPlaying,
-                                                    onPlayDownloaded = viewModel::playDownloadedGroup,
+                                                    onOpenReciter = { id -> selectedDownloadReciterId = id },
                                                     onPauseDownload = viewModel::pauseDownload,
                                                     onResumeDownload = viewModel::resumeDownload,
                                                     onPauseAll = viewModel::pauseAllDownloads,
                                                     onResumeAll = viewModel::resumeAllDownloads,
                                                     onDeleteDownload = viewModel::deleteDownload,
-                                                    onDeleteReciterDownloads = viewModel::deleteAllForReciter,
                                                     contentBottomPadding = screenBottomPad
                                                 )
 

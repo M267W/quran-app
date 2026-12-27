@@ -1,6 +1,7 @@
 package com.example.ui.screens
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -17,14 +18,14 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Delete
-import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material.icons.outlined.CloudDone
 import androidx.compose.material.icons.outlined.DownloadForOffline
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -43,6 +44,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -53,32 +55,27 @@ import com.example.data.QuranUrlBuilder
 import com.example.data.local.DownloadEntity
 import com.example.data.local.DownloadStatus
 import com.example.ui.MainUiState
-import com.example.ui.components.OctagonNumberBadge
 import com.example.ui.i18n.LocalAppStrings
-import com.example.ui.i18n.StorageMode
 import com.example.ui.theme.AmiriFontFamily
 
 @Composable
 fun DownloadsScreen(
     uiState: MainUiState,
-    currentPlayingKey: String?,
-    isPlaying: Boolean,
-    onPlayDownloaded: (List<DownloadEntity>, String) -> Unit,
+    onOpenReciter: (Int) -> Unit,
     onPauseDownload: (String) -> Unit,
     onResumeDownload: (String) -> Unit,
     onPauseAll: () -> Unit,
     onResumeAll: () -> Unit,
     onDeleteDownload: (String) -> Unit,
-    onDeleteReciterDownloads: (Int) -> Unit,
     contentBottomPadding: Dp,
     modifier: Modifier = Modifier
 ) {
     val strings = LocalAppStrings.current
     val active = uiState.activeDownloads
     val completedGroups = uiState.completedDownloadsGrouped
+    val reciterMap = remember(uiState.reciters) { uiState.reciters.associateBy { it.id } }
 
     var pendingDeleteItem by remember { mutableStateOf<DownloadEntity?>(null) }
-    var pendingDeleteReciter by remember { mutableStateOf<Pair<Int, String>?>(null) }
 
     Box(modifier = modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
         if (active.isEmpty() && completedGroups.isEmpty()) {
@@ -125,49 +122,14 @@ fun DownloadsScreen(
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 item(key = "downloads_header") {
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text(
-                            text = strings.navDownloads,
-                            style = MaterialTheme.typography.headlineMedium,
-                            color = MaterialTheme.colorScheme.primary
-                        )
-                        // Storage summary card
-                        Surface(
-                            shape = RoundedCornerShape(14.dp),
-                            color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.6f),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(10.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Filled.Folder,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.secondary
-                                )
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = strings.downloadsLocationSummary(
-                                            uiState.internalCompletedCount,
-                                            uiState.phoneCompletedCount
-                                        ),
-                                        style = MaterialTheme.typography.labelLarge,
-                                        color = MaterialTheme.colorScheme.onPrimaryContainer
-                                    )
-                                    Text(
-                                        text = strings.downloadedSpaceUsed(QuranUrlBuilder.formatBytes(uiState.totalDownloadedBytes)),
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.8f)
-                                    )
-                                }
-                            }
-                        }
-                    }
+                    Text(
+                        text = strings.navDownloads,
+                        style = MaterialTheme.typography.headlineMedium,
+                        color = MaterialTheme.colorScheme.primary
+                    )
                 }
 
-                // Active queue
+                // Active queue (shown only while downloads are in progress, paused, or failed)
                 if (active.isNotEmpty()) {
                     item(key = "active_section_header") {
                         Row(
@@ -210,136 +172,26 @@ fun DownloadsScreen(
                     }
                 }
 
-                // Completed Downloads grouped per reciter
+                // Reciters who have completed downloaded surahs (grouped strictly by reciterId)
                 if (completedGroups.isNotEmpty()) {
-                    item(key = "completed_section_header") {
-                        Text(
-                            text = strings.completedDownloadsSection,
-                            style = MaterialTheme.typography.titleMedium,
-                            color = MaterialTheme.colorScheme.onSurface,
-                            modifier = Modifier.padding(top = 10.dp)
-                        )
-                    }
-
-                    completedGroups.forEach { (reciterId, list) ->
-                        val reciterName = list.firstOrNull()?.reciterName ?: strings.unknownReciter
+                    items(
+                        items = completedGroups.entries.toList(),
+                        key = { (reciterId, _) -> "dl_reciter_$reciterId" }
+                    ) { (reciterId, list) ->
+                        val reciterName = reciterMap[reciterId]?.name
+                            ?: list.firstOrNull()?.reciterName
+                            ?: strings.unknownReciter
                         val totalBytes = list.sumOf { it.totalBytes.coerceAtLeast(it.downloadedBytes) }
+                        val initial = reciterName.trim().take(1).ifEmpty { "؟" }
 
-                        item(key = "group_header_$reciterId") {
-                            Surface(
-                                shape = RoundedCornerShape(14.dp),
-                                color = MaterialTheme.colorScheme.surfaceVariant,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(top = 4.dp)
-                            ) {
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(start = 14.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Outlined.CloudDone,
-                                        contentDescription = null,
-                                        tint = MaterialTheme.colorScheme.secondary,
-                                        modifier = Modifier.size(20.dp)
-                                    )
-                                    Spacer(modifier = Modifier.width(10.dp))
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(
-                                            text = reciterName,
-                                            style = MaterialTheme.typography.titleSmall,
-                                            fontWeight = FontWeight.Bold,
-                                            color = MaterialTheme.colorScheme.onSurface
-                                        )
-                                        Text(
-                                            text = "${strings.surahCount(list.size)} • ${QuranUrlBuilder.formatBytes(totalBytes)}",
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                                        )
-                                    }
-                                    IconButton(
-                                        onClick = { pendingDeleteReciter = reciterId to reciterName },
-                                        modifier = Modifier.testTag("delete_reciter_downloads_$reciterId")
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Filled.Delete,
-                                            contentDescription = strings.deleteAllForReciter,
-                                            tint = MaterialTheme.colorScheme.error
-                                        )
-                                    }
-                                }
-                            }
-                        }
-
-                        items(items = list, key = { "done_${it.key}" }) { dl ->
-                            val isCurrent = currentPlayingKey == dl.key
-                            Surface(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clickable { onPlayDownloaded(list, dl.key) }
-                                    .testTag("downloaded_item_${dl.key}"),
-                                shape = RoundedCornerShape(14.dp),
-                                color = if (isCurrent) {
-                                    MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.5f)
-                                } else {
-                                    MaterialTheme.colorScheme.surface
-                                },
-                                border = BorderStroke(
-                                    1.dp,
-                                    if (isCurrent) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
-                                )
-                            ) {
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(start = 12.dp, end = 4.dp, top = 8.dp, bottom = 8.dp),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    OctagonNumberBadge(
-                                        number = dl.surahId,
-                                        isPlaying = isCurrent && isPlaying,
-                                        size = 40.dp
-                                    )
-                                    Spacer(modifier = Modifier.width(12.dp))
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(
-                                            text = if (dl.surahId >= 1000) {
-                                                "${strings.multiSurahPrefix} ${dl.surahName}"
-                                            } else {
-                                                "${strings.surahNumberPrefix} ${dl.surahName}"
-                                            },
-                                            style = MaterialTheme.typography.titleSmall.copy(fontFamily = AmiriFontFamily),
-                                            fontWeight = FontWeight.Bold,
-                                            color = MaterialTheme.colorScheme.onSurface
-                                        )
-                                        val locationLabel = if (dl.storageMode == StorageMode.PHONE_MUSIC.code) {
-                                            strings.storagePhone
-                                        } else {
-                                            strings.storageInternal
-                                        }
-                                        Text(
-                                            text = "$locationLabel • ${dl.moshafName} • ${QuranUrlBuilder.formatBytes(dl.totalBytes.coerceAtLeast(dl.downloadedBytes))}",
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                    }
-                                    IconButton(
-                                        onClick = { pendingDeleteItem = dl },
-                                        modifier = Modifier.testTag("delete_download_${dl.key}")
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Filled.Delete,
-                                            contentDescription = strings.delete,
-                                            tint = MaterialTheme.colorScheme.onSurfaceVariant
-                                        )
-                                    }
-                                }
-                            }
-                        }
+                        DownloadedReciterCard(
+                            reciterId = reciterId,
+                            reciterName = reciterName,
+                            initial = initial,
+                            surahCount = list.size,
+                            totalBytes = totalBytes,
+                            onClick = { onOpenReciter(reciterId) }
+                        )
                     }
                 }
             }
@@ -367,27 +219,70 @@ fun DownloadsScreen(
             }
         )
     }
+}
 
-    pendingDeleteReciter?.let { (rid, name) ->
-        AlertDialog(
-            onDismissRequest = { pendingDeleteReciter = null },
-            title = { Text(strings.deleteConfirmTitle) },
-            text = { Text(strings.deleteReciterConfirmMessage(name)) },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        onDeleteReciterDownloads(rid)
-                        pendingDeleteReciter = null
-                    },
-                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)
-                ) {
-                    Text(strings.delete)
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { pendingDeleteReciter = null }) { Text(strings.cancel) }
+@Composable
+private fun DownloadedReciterCard(
+    reciterId: Int,
+    reciterName: String,
+    initial: String,
+    surahCount: Int,
+    totalBytes: Long,
+    onClick: () -> Unit
+) {
+    val strings = LocalAppStrings.current
+    Surface(
+        shape = RoundedCornerShape(18.dp),
+        color = MaterialTheme.colorScheme.surface,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)),
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick)
+            .testTag("downloaded_reciter_card_$reciterId")
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 14.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(48.dp)
+                    .clip(CircleShape)
+                    .background(MaterialTheme.colorScheme.primaryContainer),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = initial,
+                    style = MaterialTheme.typography.titleLarge.copy(fontFamily = AmiriFontFamily),
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onPrimaryContainer
+                )
             }
-        )
+            Spacer(modifier = Modifier.width(14.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = reciterName,
+                    style = MaterialTheme.typography.titleMedium.copy(fontFamily = AmiriFontFamily),
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Spacer(modifier = Modifier.height(2.dp))
+                Text(
+                    text = "${strings.surahCount(surahCount)} • ${QuranUrlBuilder.formatBytes(totalBytes)}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            Icon(
+                imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.secondary
+            )
+        }
     }
 }
 
