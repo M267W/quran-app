@@ -1,0 +1,6 @@
+{
+  "name": "تلاوة",
+  "description": "تطبيق للاستماع إلى القرآن الكريم وتحميل السور بدون أنترنت عبر mp3quran.net مع دعم العربية والفرنسية والإنجليزية والوضع الليلي.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

@@ -1,0 +1,5 @@
+<resources>
+    <string name="app_name">تلاوة</string>
+    <string name="notification_channel_playback">تشغيل القرآن الكريم</string>
+    <string name="notification_channel_downloads">تحميل السور</string>
+</resources>
