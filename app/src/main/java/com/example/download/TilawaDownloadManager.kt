@@ -18,6 +18,7 @@ import com.example.data.local.DownloadDao
 import com.example.data.local.DownloadEntity
 import com.example.data.local.DownloadStatus
 import com.example.data.local.UserSettings
+import com.example.data.remote.ArchiveOrgApi
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -229,6 +230,32 @@ class TilawaDownloadManager(
             File(File(context.filesDir, "quran_tmp"), "${entity.key}.part").delete()
         }
         downloadDao.deleteByReciter(reciterId)
+    }
+
+    suspend fun deleteLegacyMaherFiles() = withContext(Dispatchers.IO) {
+        val oldId = ArchiveOrgApi.MP3QURAN_MAHER_OLD_RECITER_ID
+        val newPrefix = "r${ArchiveOrgApi.MAHER_RECITER_ID}_"
+        deleteAllForReciter(oldId)
+
+        val quranDir = File(context.filesDir, "quran")
+        quranDir.listFiles()?.forEach { entry ->
+            val name = entry.name
+            if (name.startsWith(newPrefix)) return@forEach
+            val isLegacyMaher = name.startsWith("r${oldId}_") ||
+                name.contains("المعيقلي") ||
+                name.contains("Muaiqly", ignoreCase = true) ||
+                name.contains("Meaqli", ignoreCase = true)
+            if (isLegacyMaher) {
+                entry.deleteRecursively()
+            }
+        }
+
+        val tmpDir = File(context.filesDir, "quran_tmp")
+        tmpDir.listFiles()?.forEach { part ->
+            if (part.name.startsWith("${oldId}-")) {
+                part.delete()
+            }
+        }
     }
 
     suspend fun purgeAllDownloadedAudio() = withContext(Dispatchers.IO) {

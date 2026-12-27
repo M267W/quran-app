@@ -77,6 +77,14 @@ object QuranUrlBuilder {
         return number.takeIf { it in 1..114 }
     }
 
+    fun parseLeadingThreeDigitSurah(fileName: String): Int? {
+        val clean = fileName.substringAfterLast('/').trim()
+        if (!clean.endsWith(".mp3", ignoreCase = true)) return null
+        val match = Regex("^(\\d{3})").find(clean) ?: return null
+        val number = match.groupValues[1].toIntOrNull() ?: return null
+        return number.takeIf { it in 1..114 }
+    }
+
     fun parseSurahList(csv: String): List<Int> =
         csv.split(",")
             .mapNotNull { it.trim().toIntOrNull() }

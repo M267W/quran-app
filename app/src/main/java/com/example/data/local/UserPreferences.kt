@@ -35,6 +35,7 @@ class UserPreferences(private val context: Context) {
         val SAF_FOLDER_NAME = stringPreferencesKey("saf_folder_name")
         val EQUALIZER_PRESET = stringPreferencesKey("equalizer_preset")
         val AUDIO_PURGE_V4_DONE = booleanPreferencesKey("audio_purge_v4_done")
+        val MAHER_ARCHIVE_MIGRATION_DONE = booleanPreferencesKey("maher_archive_migration_v1_done")
     }
 
     val settings: Flow<UserSettings> = context.tilawaDataStore.data.map { prefs ->
@@ -53,6 +54,13 @@ class UserPreferences(private val context: Context) {
 
     suspend fun markAudioPurgeV4Done() {
         context.tilawaDataStore.edit { it[Keys.AUDIO_PURGE_V4_DONE] = true }
+    }
+
+    suspend fun isMaherArchiveMigrationDone(): Boolean =
+        context.tilawaDataStore.data.first()[Keys.MAHER_ARCHIVE_MIGRATION_DONE] == true
+
+    suspend fun markMaherArchiveMigrationDone() {
+        context.tilawaDataStore.edit { it[Keys.MAHER_ARCHIVE_MIGRATION_DONE] = true }
     }
 
     suspend fun setLanguage(language: AppLanguage) {

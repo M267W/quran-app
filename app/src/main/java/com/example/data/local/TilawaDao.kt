@@ -84,6 +84,18 @@ interface CatalogDao {
         insertSuwar(suwar)
     }
 
+    @Query("DELETE FROM reciters WHERE id = :reciterId")
+    suspend fun deleteReciterAllLanguages(reciterId: Int)
+
+    @Query("DELETE FROM moshafs WHERE reciterId = :reciterId")
+    suspend fun deleteMoshafsForReciterAllLanguages(reciterId: Int)
+
+    @Transaction
+    suspend fun deleteCatalogReciter(reciterId: Int) {
+        deleteReciterAllLanguages(reciterId)
+        deleteMoshafsForReciterAllLanguages(reciterId)
+    }
+
     @Transaction
     suspend fun upsertCustomReciter(
         reciter: ReciterEntity,
@@ -183,6 +195,9 @@ interface DownloadDao {
 interface PlaybackHistoryDao {
     @Query("SELECT * FROM playback_history WHERE id = 1 LIMIT 1")
     fun observeLastPlayed(): Flow<PlaybackHistoryEntity?>
+
+    @Query("SELECT * FROM playback_history WHERE id = 1 LIMIT 1")
+    suspend fun getLastPlayedOnce(): PlaybackHistoryEntity?
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun saveLastPlayed(entity: PlaybackHistoryEntity)

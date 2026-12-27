@@ -169,6 +169,102 @@ class QuranRepository(
                 ArchiveOrgApi.ALAA_AQEL_MOSHAF_ID
             ).isNotEmpty()
 
+    suspend fun hasCachedMaher(language: AppLanguage): Boolean =
+        catalogDao.getReciterOnce(ArchiveOrgApi.MAHER_RECITER_ID, language.code) != null &&
+            catalogDao.getMoshafFilesOnce(
+                ArchiveOrgApi.MAHER_RECITER_ID,
+                ArchiveOrgApi.MAHER_MOSHAF_ID
+            ).isNotEmpty()
+
+    /**
+     * Fetches the real MP3 file list from https://archive.org/metadata/Maher_AL_Muaiqly and adds
+     * "ماهر المعيقلي" using the leading 3-digit surah number from each MP3 file name.
+     */
+    suspend fun syncMaherFromArchive(language: AppLanguage): SyncResult = withContext(Dispatchers.IO) {
+        try {
+            val metadata = archiveApi.getItemMetadata(ArchiveOrgApi.MAHER_ITEM_ID)
+            val originals = metadata.files.filter { file ->
+                file.name.endsWith(".mp3", ignoreCase = true) &&
+                    (file.source == null || file.source.equals("original", ignoreCase = true))
+            }
+
+            val entriesBySurah = linkedMapOf<Int, MoshafFileEntity>()
+            originals.sortedBy { it.name }.forEach { file ->
+                val surahId = QuranUrlBuilder.parseLeadingThreeDigitSurah(file.name)
+                    ?: return@forEach
+                if (surahId in entriesBySurah) return@forEach
+
+                val encodedName = file.name.split("/").joinToString("/") { segment ->
+                    QuranUrlBuilder.encodeUrlPathSegment(segment)
+                }
+                val url = "${ArchiveOrgApi.MAHER_DOWNLOAD_BASE}$encodedName"
+                val sizeBytes = file.size?.toLongOrNull() ?: 0L
+
+                entriesBySurah[surahId] = MoshafFileEntity(
+                    reciterId = ArchiveOrgApi.MAHER_RECITER_ID,
+                    moshafId = ArchiveOrgApi.MAHER_MOSHAF_ID,
+                    surahId = surahId,
+                    url = url,
+                    sizeBytes = sizeBytes,
+                    displayTitle = null,
+                    isMultiSurah = false
+                )
+            }
+
+            val matchedFiles = entriesBySurah.values.sortedBy { it.surahId }
+            if (matchedFiles.isEmpty()) {
+                return@withContext SyncResult.Error("No matched MP3 files in archive.org/${ArchiveOrgApi.MAHER_ITEM_ID}")
+            }
+
+            val reciterName = when (language) {
+                AppLanguage.ARABIC -> "ماهر المعيقلي"
+                AppLanguage.FRENCH, AppLanguage.ENGLISH -> "Maher Al-Muaiqly"
+            }
+            val letter = when (language) {
+                AppLanguage.ARABIC -> "م"
+                AppLanguage.FRENCH, AppLanguage.ENGLISH -> "M"
+            }
+            val moshafName = when (language) {
+                AppLanguage.ARABIC -> "حفص عن عاصم - مرتل (archive.org)"
+                AppLanguage.FRENCH -> "Hafs 'an 'Asim - Murattal (archive.org)"
+                AppLanguage.ENGLISH -> "Hafs 'an Asim - Murattal (archive.org)"
+            }
+
+            catalogDao.upsertCustomReciter(
+                reciter = ReciterEntity(
+                    id = ArchiveOrgApi.MAHER_RECITER_ID,
+                    language = language.code,
+                    name = reciterName,
+                    letter = letter
+                ),
+                moshaf = MoshafEntity(
+                    id = ArchiveOrgApi.MAHER_MOSHAF_ID,
+                    reciterId = ArchiveOrgApi.MAHER_RECITER_ID,
+                    language = language.code,
+                    name = moshafName,
+                    server = ArchiveOrgApi.MAHER_DOWNLOAD_BASE,
+                    surahTotal = matchedFiles.size,
+                    surahListCsv = matchedFiles.joinToString(",") { it.surahId.toString() }
+                ),
+                files = matchedFiles
+            )
+            SyncResult.Success
+        } catch (e: Exception) {
+            SyncResult.Error(e.localizedMessage)
+        }
+    }
+
+    suspend fun removeOldMaherMp3QuranData() = withContext(Dispatchers.IO) {
+        catalogDao.deleteCatalogReciter(ArchiveOrgApi.MP3QURAN_MAHER_OLD_RECITER_ID)
+        if (favoriteDao.isFavorite(ArchiveOrgApi.MP3QURAN_MAHER_OLD_RECITER_ID)) {
+            favoriteDao.removeFavorite(ArchiveOrgApi.MP3QURAN_MAHER_OLD_RECITER_ID)
+            favoriteDao.addFavorite(FavoriteEntity(reciterId = ArchiveOrgApi.MAHER_RECITER_ID))
+        }
+        if (historyDao.getLastPlayedOnce()?.reciterId == ArchiveOrgApi.MP3QURAN_MAHER_OLD_RECITER_ID) {
+            historyDao.clearAll()
+        }
+    }
+
     /**
      * Fetches the real file list from https://archive.org/metadata/20230912_20230912_0800 and adds
      * "علاء عقل" (Hafs) by matching Arabic surah names inside the file names (never leading numbers).
@@ -299,6 +395,8 @@ class QuranRepository(
             val moshafEntities = mutableListOf<MoshafEntity>()
 
             recitersResponse.reciters.forEach { dto ->
+                // Exclude old mp3quran Maher Al-Muaiqly entry; he is loaded exclusively from archive.org
+                if (dto.id == ArchiveOrgApi.MP3QURAN_MAHER_OLD_RECITER_ID) return@forEach
                 val validMoshafs = dto.moshaf.filter {
                     it.server.isNotBlank() && it.surahList.isNotBlank()
                 }
@@ -347,16 +445,20 @@ class QuranRepository(
                     moshafs = moshafEntities,
                     suwar = surahEntities
                 )
-                // Also sync "علاء عقل" from archive.org without failing the whole refresh if archive.org is slow
+                // Also sync archive.org custom reciters without failing the whole refresh if archive.org is slow
                 syncAlaaAqelFromArchive(language)
+                syncMaherFromArchive(language)
                 SyncResult.Success
             } else {
                 SyncResult.Error("Empty response from mp3quran.net")
             }
         } catch (e: Exception) {
-            // Still try syncing archive.org custom reciter independently if missing
+            // Still try syncing archive.org custom reciters independently if missing
             if (!hasCachedAlaaAqel(language)) {
                 syncAlaaAqelFromArchive(language)
+            }
+            if (!hasCachedMaher(language)) {
+                syncMaherFromArchive(language)
             }
             SyncResult.Error(e.localizedMessage)
         }

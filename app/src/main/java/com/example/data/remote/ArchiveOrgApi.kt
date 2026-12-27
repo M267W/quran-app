@@ -28,5 +28,11 @@ interface ArchiveOrgApi {
         const val ALAA_AQEL_DOWNLOAD_BASE = "https://archive.org/download/$ALAA_AQEL_ITEM_ID/"
         const val ALAA_AQEL_RECITER_ID = 900001
         const val ALAA_AQEL_MOSHAF_ID = 900002
+
+        const val MAHER_ITEM_ID = "Maher_AL_Muaiqly"
+        const val MAHER_DOWNLOAD_BASE = "https://archive.org/download/$MAHER_ITEM_ID/"
+        const val MAHER_RECITER_ID = 900002
+        const val MAHER_MOSHAF_ID = 900003
+        const val MP3QURAN_MAHER_OLD_RECITER_ID = 102
     }
 }

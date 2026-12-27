@@ -20,6 +20,7 @@ import com.example.data.local.DownloadStatus
 import com.example.data.local.PlaybackHistoryEntity
 import com.example.data.local.UserPreferences
 import com.example.data.local.UserSettings
+import com.example.data.remote.ArchiveOrgApi
 import com.example.download.TilawaDownloadManager
 import com.example.player.PlaybackUiState
 import com.example.player.PlayerController
@@ -181,6 +182,14 @@ class TilawaViewModel(
                 repository.clearPlaybackHistory()
                 preferences.markAudioPurgeV4Done()
             }
+            if (!preferences.isMaherArchiveMigrationDone()) {
+                if (playbackState.value.currentTrack?.reciterId == ArchiveOrgApi.MP3QURAN_MAHER_OLD_RECITER_ID) {
+                    playerController.stopAndClear()
+                }
+                downloadManager.deleteLegacyMaherFiles()
+                repository.removeOldMaherMp3QuranData()
+                preferences.markMaherArchiveMigrationDone()
+            }
             languageFlow.collect { lang ->
                 // Always refresh live from mp3quran.net API so reciters & servers are never stale
                 ensureCatalogLoaded(lang, forceRefresh = true)
@@ -195,6 +204,9 @@ class TilawaViewModel(
             _catalogError.value = null
             if (!repository.hasCachedAlaaAqel(language)) {
                 repository.syncAlaaAqelFromArchive(language)
+            }
+            if (!repository.hasCachedMaher(language)) {
+                repository.syncMaherFromArchive(language)
             }
             return
         }
