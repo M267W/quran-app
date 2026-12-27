@@ -25,11 +25,14 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.LibraryMusic
 import androidx.compose.material.icons.filled.Notifications
+import androidx.compose.material.icons.filled.PhoneAndroid
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.FavoriteBorder
@@ -37,7 +40,10 @@ import androidx.compose.material.icons.outlined.LibraryMusic
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
@@ -72,8 +78,12 @@ import com.example.ui.components.MiniPlayerBar
 import com.example.ui.components.NowPlayingSheet
 import com.example.ui.i18n.LocalAppLanguage
 import com.example.ui.i18n.LocalAppStrings
+import com.example.ui.i18n.StorageMode
 import com.example.ui.i18n.ThemeMode
 import com.example.ui.i18n.stringsFor
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.text.font.FontWeight
+import kotlinx.coroutines.launch
 import com.example.ui.screens.DownloadsScreen
 import com.example.ui.screens.FavoritesScreen
 import com.example.ui.screens.ReciterDetailScreen
@@ -137,6 +147,20 @@ fun TilawaApp(viewModel: TilawaViewModel) {
         showNotificationPrompt = false
         if (!granted) {
             // Silently respect user's choice; app continues working normally
+        }
+    }
+
+    val coroutineScope = rememberCoroutineScope()
+    val storagePermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            viewModel.onDownloadDestinationSelected(StorageMode.PHONE_MUSIC)
+        } else {
+            viewModel.dismissDownloadDestination()
+            coroutineScope.launch {
+                snackbarHostState.showSnackbar(strings.storagePermissionDenied)
+            }
         }
     }
 
@@ -328,14 +352,12 @@ fun TilawaApp(viewModel: TilawaViewModel) {
                                             suwarMap = uiState.suwarMap,
                                             downloads = uiState.downloads,
                                             playback = playback,
-                                            storageMode = uiState.settings.storageMode,
-                                            safFolderName = uiState.settings.safFolderName,
                                             downloadAllPreview = uiState.downloadAllPreview,
                                             onBack = { selectedReciterId = null },
                                             onToggleFavorite = viewModel::toggleFavorite,
                                             onPlaySurah = viewModel::playSurahFromMoshaf,
-                                            onDownloadSurah = viewModel::downloadSurah,
-                                            onRequestDownloadAll = viewModel::requestDownloadAllPreview,
+                                            onDownloadSurah = viewModel::requestDownloadSurah,
+                                            onRequestDownloadAll = viewModel::requestDownloadAllDestination,
                                             onDismissDownloadAll = viewModel::dismissDownloadAllPreview,
                                             onConfirmDownloadAll = viewModel::confirmDownloadAll,
                                             onPauseDownload = viewModel::pauseDownload,
@@ -386,8 +408,6 @@ fun TilawaApp(viewModel: TilawaViewModel) {
                                                     onSelectLanguage = viewModel::setLanguage,
                                                     onSelectTheme = viewModel::setThemeMode,
                                                     onSelectEqualizerPreset = viewModel::setEqualizerPreset,
-                                                    onSelectStorageMode = viewModel::setStorageMode,
-                                                    onSafFolderPicked = viewModel::setSafFolder,
                                                     onRefreshCatalog = viewModel::refreshCatalogManually,
                                                     contentBottomPadding = screenBottomPad
                                                 )
@@ -427,11 +447,155 @@ fun TilawaApp(viewModel: TilawaViewModel) {
                         onPrevious = viewModel::skipToPrevious,
                         onNext = viewModel::skipToNext,
                         onCycleRepeat = viewModel::cycleRepeatMode,
-                        onDownloadCurrent = viewModel::downloadCurrentTrack,
+                        onDownloadCurrent = viewModel::requestDownloadCurrentTrack,
                         onPauseDownload = viewModel::pauseDownload,
                         onResumeDownload = viewModel::resumeDownload
                     )
                 }
+
+                uiState.pendingDownloadTarget?.let { target ->
+                    val subtitle = when (target) {
+                        is PendingDownloadTarget.SingleSurah ->
+                            if (target.surah.id >= 1000) {
+                                "${strings.multiSurahPrefix} ${target.surah.name} — ${target.reciter.name}"
+                            } else {
+                                "${strings.surahNumberPrefix} ${target.surah.name} — ${target.reciter.name}"
+                            }
+                        is PendingDownloadTarget.AllSurahs ->
+                            "${strings.downloadAll} — ${target.reciter.name} (${target.moshaf.name})"
+                    }
+                    DownloadDestinationSheet(
+                        subtitle = subtitle,
+                        onDismiss = viewModel::dismissDownloadDestination,
+                        onSelectInternal = {
+                            viewModel.onDownloadDestinationSelected(StorageMode.INTERNAL)
+                        },
+                        onSelectPhone = {
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                                viewModel.onDownloadDestinationSelected(StorageMode.PHONE_MUSIC)
+                            } else {
+                                val granted = ContextCompat.checkSelfPermission(
+                                    context,
+                                    Manifest.permission.WRITE_EXTERNAL_STORAGE
+                                ) == PackageManager.PERMISSION_GRANTED
+                                if (granted) {
+                                    viewModel.onDownloadDestinationSelected(StorageMode.PHONE_MUSIC)
+                                } else {
+                                    storagePermissionLauncher.launch(Manifest.permission.WRITE_EXTERNAL_STORAGE)
+                                }
+                            }
+                        }
+                    )
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun DownloadDestinationSheet(
+    subtitle: String,
+    onDismiss: () -> Unit,
+    onSelectInternal: () -> Unit,
+    onSelectPhone: () -> Unit
+) {
+    val strings = LocalAppStrings.current
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        containerColor = MaterialTheme.colorScheme.surface,
+        shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .padding(horizontal = 20.dp)
+                .padding(bottom = 24.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Text(
+                text = strings.downloadDestinationTitle,
+                style = MaterialTheme.typography.titleLarge,
+                fontWeight = FontWeight.Bold,
+                color = MaterialTheme.colorScheme.primary
+            )
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            DestinationOptionCard(
+                title = strings.storageInternal,
+                description = strings.storageInternalDesc,
+                icon = Icons.Filled.PhoneAndroid,
+                onClick = onSelectInternal,
+                testTag = "dest_option_internal"
+            )
+            DestinationOptionCard(
+                title = strings.storagePhone,
+                description = strings.storagePhoneDesc,
+                icon = Icons.Filled.LibraryMusic,
+                onClick = onSelectPhone,
+                testTag = "dest_option_phone"
+            )
+        }
+    }
+}
+
+@Composable
+private fun DestinationOptionCard(
+    title: String,
+    description: String,
+    icon: ImageVector,
+    onClick: () -> Unit,
+    testTag: String
+) {
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)),
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick)
+            .testTag(testTag)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.size(44.dp)
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        imageVector = icon,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onPrimary,
+                        modifier = Modifier.size(22.dp)
+                    )
+                }
+            }
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                Text(
+                    text = description,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
             }
         }
     }

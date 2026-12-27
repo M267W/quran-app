@@ -2,6 +2,8 @@ package com.example.download
 
 import android.content.Context
 import android.net.Uri
+import android.os.Environment
+import android.provider.MediaStore
 import androidx.documentfile.provider.DocumentFile
 import androidx.work.BackoffPolicy
 import androidx.work.Constraints
@@ -17,8 +19,8 @@ import com.example.data.SurahInfo
 import com.example.data.local.DownloadDao
 import com.example.data.local.DownloadEntity
 import com.example.data.local.DownloadStatus
-import com.example.data.local.UserSettings
 import com.example.data.remote.ArchiveOrgApi
+import com.example.ui.i18n.StorageMode
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -39,23 +41,34 @@ class TilawaDownloadManager(
         reciter: ReciterItem,
         moshaf: MoshafItem,
         surah: SurahInfo,
-        settings: UserSettings
+        destination: StorageMode
     ) = withContext(Dispatchers.IO) {
         val key = QuranUrlBuilder.downloadKey(reciter.id, moshaf.id, surah.id)
         val existing = downloadDao.getByKey(key)
         val expectedUrl = moshaf.buildAudioUrl(surah.id)
         if (existing?.status == DownloadStatus.COMPLETED &&
+            existing.storageMode == destination.code &&
             existing.url == expectedUrl &&
             isLocalUriAccessible(existing.localUri)
         ) {
             return@withContext
         }
 
-        val folderName = "r${reciter.id}_${QuranUrlBuilder.sanitizeFileName(reciter.name)}"
-        val padded = surah.id.toString().padStart(3, '0')
-        val fileName = "r${reciter.id}_m${moshaf.id}_${padded}.mp3"
+        val folderName = if (destination == StorageMode.PHONE_MUSIC) {
+            Environment.DIRECTORY_MUSIC
+        } else {
+            "r${reciter.id}_${QuranUrlBuilder.sanitizeFileName(reciter.name)}"
+        }
+        val fileName = buildFileName(
+            reciterId = reciter.id,
+            reciterName = reciter.name,
+            moshafId = moshaf.id,
+            surahId = surah.id,
+            surahName = surah.name,
+            destination = destination
+        )
 
-        val workRequest = buildWorkRequest(key, settings.safTreeUri)
+        val workRequest = buildWorkRequest(key)
 
         val entity = (existing ?: DownloadEntity(
             key = key,
@@ -65,19 +78,21 @@ class TilawaDownloadManager(
             moshafName = moshaf.name,
             surahId = surah.id,
             surahName = surah.name,
-            url = moshaf.buildAudioUrl(surah.id),
+            url = expectedUrl,
             status = DownloadStatus.QUEUED,
-            storageMode = settings.storageMode.code,
+            storageMode = destination.code,
             folderName = folderName,
             fileName = fileName
         )).copy(
-            url = moshaf.buildAudioUrl(surah.id),
+            surahName = surah.name,
+            reciterName = reciter.name,
+            url = expectedUrl,
             folderName = folderName,
             fileName = fileName,
             status = DownloadStatus.QUEUED,
             workId = workRequest.id.toString(),
             errorMessage = null,
-            storageMode = settings.storageMode.code,
+            storageMode = destination.code,
             updatedAt = System.currentTimeMillis()
         )
         downloadDao.upsert(entity)
@@ -93,13 +108,17 @@ class TilawaDownloadManager(
         reciter: ReciterItem,
         moshaf: MoshafItem,
         suwarMap: Map<Int, SurahInfo>,
-        settings: UserSettings
+        destination: StorageMode
     ) = withContext(Dispatchers.IO) {
         val existingForMoshaf = downloadDao.getByReciter(reciter.id)
             .filter { it.moshafId == moshaf.id }
             .associateBy { it.surahId }
 
-        val folderName = "r${reciter.id}_${QuranUrlBuilder.sanitizeFileName(reciter.name)}"
+        val folderName = if (destination == StorageMode.PHONE_MUSIC) {
+            Environment.DIRECTORY_MUSIC
+        } else {
+            "r${reciter.id}_${QuranUrlBuilder.sanitizeFileName(reciter.name)}"
+        }
         val workRequests = mutableListOf<androidx.work.OneTimeWorkRequest>()
         val entities = mutableListOf<DownloadEntity>()
 
@@ -107,6 +126,7 @@ class TilawaDownloadManager(
             val expectedUrl = moshaf.buildAudioUrl(surahId)
             val existing = existingForMoshaf[surahId]
             if (existing?.status == DownloadStatus.COMPLETED &&
+                existing.storageMode == destination.code &&
                 existing.url == expectedUrl &&
                 isLocalUriAccessible(existing.localUri)
             ) {
@@ -114,9 +134,15 @@ class TilawaDownloadManager(
             }
             val key = QuranUrlBuilder.downloadKey(reciter.id, moshaf.id, surahId)
             val surahName = moshaf.displayTitles[surahId] ?: suwarMap[surahId]?.name ?: "#$surahId"
-            val padded = surahId.toString().padStart(3, '0')
-            val fileName = "r${reciter.id}_m${moshaf.id}_${padded}.mp3"
-            val req = buildWorkRequest(key, settings.safTreeUri)
+            val fileName = buildFileName(
+                reciterId = reciter.id,
+                reciterName = reciter.name,
+                moshafId = moshaf.id,
+                surahId = surahId,
+                surahName = surahName,
+                destination = destination
+            )
+            val req = buildWorkRequest(key)
 
             workRequests += req
             entities += (existing ?: DownloadEntity(
@@ -129,17 +155,19 @@ class TilawaDownloadManager(
                 surahName = surahName,
                 url = expectedUrl,
                 status = DownloadStatus.QUEUED,
-                storageMode = settings.storageMode.code,
+                storageMode = destination.code,
                 folderName = folderName,
                 fileName = fileName
             )).copy(
+                surahName = surahName,
+                reciterName = reciter.name,
                 url = expectedUrl,
                 folderName = folderName,
                 fileName = fileName,
                 status = DownloadStatus.QUEUED,
                 workId = req.id.toString(),
                 errorMessage = null,
-                storageMode = settings.storageMode.code,
+                storageMode = destination.code,
                 updatedAt = System.currentTimeMillis()
             )
         }
@@ -168,10 +196,10 @@ class TilawaDownloadManager(
         workManager.cancelUniqueWork("dl_$key")
     }
 
-    suspend fun resumeDownload(key: String, safTreeUri: String?) = withContext(Dispatchers.IO) {
+    suspend fun resumeDownload(key: String) = withContext(Dispatchers.IO) {
         val entity = downloadDao.getByKey(key) ?: return@withContext
         if (entity.status == DownloadStatus.COMPLETED) return@withContext
-        val req = buildWorkRequest(key, safTreeUri)
+        val req = buildWorkRequest(key)
         downloadDao.updateStatusAndWorkId(key, DownloadStatus.QUEUED, req.id.toString())
         workManager.enqueueUniqueWork("dl_$key", ExistingWorkPolicy.REPLACE, req)
     }
@@ -187,13 +215,13 @@ class TilawaDownloadManager(
         }
     }
 
-    suspend fun resumeAllPausedOrFailed(safTreeUri: String?) = withContext(Dispatchers.IO) {
+    suspend fun resumeAllPausedOrFailed() = withContext(Dispatchers.IO) {
         val pending = downloadDao.getByStatuses(listOf(DownloadStatus.PAUSED, DownloadStatus.FAILED))
             .sortedWith(compareBy({ it.reciterId }, { it.moshafId }, { it.surahId }))
         if (pending.isEmpty()) return@withContext
 
         val reqs = pending.map { entity ->
-            val req = buildWorkRequest(entity.key, safTreeUri)
+            val req = buildWorkRequest(entity.key)
             downloadDao.updateStatusAndWorkId(entity.key, DownloadStatus.QUEUED, req.id.toString())
             req
         }
@@ -270,13 +298,37 @@ class TilawaDownloadManager(
         downloadDao.deleteAll()
     }
 
+    private fun buildFileName(
+        reciterId: Int,
+        reciterName: String,
+        moshafId: Int,
+        surahId: Int,
+        surahName: String,
+        destination: StorageMode
+    ): String {
+        return if (destination == StorageMode.PHONE_MUSIC) {
+            val safeSurah = QuranUrlBuilder.sanitizeFileName(surahName)
+            val safeReciter = QuranUrlBuilder.sanitizeFileName(reciterName)
+            "$safeSurah - $safeReciter.mp3"
+        } else {
+            val padded = surahId.toString().padStart(3, '0')
+            "r${reciterId}_m${moshafId}_${padded}.mp3"
+        }
+    }
+
     private fun deletePhysicalFile(localUriStr: String?) {
         if (localUriStr.isNullOrBlank()) return
         runCatching {
             val uri = Uri.parse(localUriStr)
             when (uri.scheme) {
                 "file" -> uri.path?.let { File(it).delete() }
-                "content" -> DocumentFile.fromSingleUri(context, uri)?.delete()
+                "content" -> {
+                    if (uri.authority == MediaStore.AUTHORITY) {
+                        context.contentResolver.delete(uri, null, null)
+                    } else {
+                        DocumentFile.fromSingleUri(context, uri)?.delete()
+                    }
+                }
             }
         }
     }
@@ -287,21 +339,26 @@ class TilawaDownloadManager(
             val uri = Uri.parse(localUriStr)
             when (uri.scheme) {
                 "file" -> uri.path?.let { File(it).let { f -> f.exists() && f.length() > 0L } } ?: false
-                "content" -> DocumentFile.fromSingleUri(context, uri)?.exists() == true
+                "content" -> {
+                    if (uri.authority == MediaStore.AUTHORITY) {
+                        context.contentResolver.openFileDescriptor(uri, "r")?.use { pfd ->
+                            pfd.statSize != 0L
+                        } == true
+                    } else {
+                        DocumentFile.fromSingleUri(context, uri)?.exists() == true
+                    }
+                }
                 else -> false
             }
         }.getOrDefault(false)
     }
 
-    private fun buildWorkRequest(key: String, safTreeUri: String?) =
+    private fun buildWorkRequest(key: String) =
         OneTimeWorkRequestBuilder<SurahDownloadWorker>()
             .setConstraints(networkConstraints)
             .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 15, TimeUnit.SECONDS)
             .setInputData(
-                workDataOf(
-                    SurahDownloadWorker.KEY_DOWNLOAD_ID to key,
-                    SurahDownloadWorker.KEY_SAF_TREE_URI to safTreeUri
-                )
+                workDataOf(SurahDownloadWorker.KEY_DOWNLOAD_ID to key)
             )
             .addTag("tilawa_download")
             .build()

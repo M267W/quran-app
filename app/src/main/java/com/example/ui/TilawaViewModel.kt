@@ -1,8 +1,6 @@
 package com.example.ui
 
 import android.app.Application
-import android.net.Uri
-import androidx.documentfile.provider.DocumentFile
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
@@ -43,9 +41,23 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
+sealed interface PendingDownloadTarget {
+    data class SingleSurah(
+        val reciter: ReciterItem,
+        val moshaf: MoshafItem,
+        val surah: SurahInfo
+    ) : PendingDownloadTarget
+
+    data class AllSurahs(
+        val reciter: ReciterItem,
+        val moshaf: MoshafItem
+    ) : PendingDownloadTarget
+}
+
 data class DownloadAllPreview(
     val reciter: ReciterItem,
     val moshaf: MoshafItem,
+    val destination: StorageMode,
     val missingCount: Int,
     val estimatedBytes: Long,
     val isEstimating: Boolean
@@ -63,6 +75,7 @@ data class MainUiState(
     val lastPlayed: PlaybackHistoryEntity? = null,
     val reciterSearchQuery: String = "",
     val showFavoritesOnlyOnHome: Boolean = false,
+    val pendingDownloadTarget: PendingDownloadTarget? = null,
     val downloadAllPreview: DownloadAllPreview? = null
 ) {
     val suwarMap: Map<Int, SurahInfo> get() = suwar.associateBy { it.id }
@@ -103,6 +116,16 @@ data class MainUiState(
             .filter { it.status == DownloadStatus.COMPLETED }
             .sortedWith(compareBy({ it.reciterName }, { it.moshafId }, { it.surahId }))
             .groupBy { it.reciterId }
+
+    val internalCompletedCount: Int
+        get() = downloads.count {
+            it.status == DownloadStatus.COMPLETED && it.storageMode != StorageMode.PHONE_MUSIC.code
+        }
+
+    val phoneCompletedCount: Int
+        get() = downloads.count {
+            it.status == DownloadStatus.COMPLETED && it.storageMode == StorageMode.PHONE_MUSIC.code
+        }
 }
 
 sealed interface UiEvent {
@@ -124,6 +147,7 @@ class TilawaViewModel(
     private val _favFilter = MutableStateFlow(false)
     private val _loadingState = MutableStateFlow(Triple(false, false, false)) // loading, refreshing, offlineNotice
     private val _catalogError = MutableStateFlow<String?>(null)
+    private val _pendingDownloadTarget = MutableStateFlow<PendingDownloadTarget?>(null)
     private val _downloadAllPreview = MutableStateFlow<DownloadAllPreview?>(null)
 
     private val _events = MutableSharedFlow<UiEvent>()
@@ -146,10 +170,10 @@ class TilawaViewModel(
         combine(recitersFlow, suwarFlow, downloadsFlow, lastPlayedFlow) { r, su, d, lp ->
             CatalogBundle(r, su, d, lp)
         },
-        combine(_searchQuery, _favFilter, _downloadAllPreview) { q, f, preview ->
-            Triple(q, f, preview)
+        combine(_searchQuery, _favFilter, _pendingDownloadTarget, _downloadAllPreview) { q, f, target, preview ->
+            UiDialogState(q, f, target, preview)
         }
-    ) { (settings, loading, err), bundle, (query, favOnly, preview) ->
+    ) { (settings, loading, err), bundle, dialog ->
         MainUiState(
             settings = settings,
             isLoadingCatalog = loading.first,
@@ -160,11 +184,19 @@ class TilawaViewModel(
             suwar = bundle.suwar,
             downloads = bundle.downloads,
             lastPlayed = bundle.lastPlayed,
-            reciterSearchQuery = query,
-            showFavoritesOnlyOnHome = favOnly,
-            downloadAllPreview = preview
+            reciterSearchQuery = dialog.query,
+            showFavoritesOnlyOnHome = dialog.favOnly,
+            pendingDownloadTarget = dialog.pendingDownloadTarget,
+            downloadAllPreview = dialog.downloadAllPreview
         )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), MainUiState())
+
+    private data class UiDialogState(
+        val query: String,
+        val favOnly: Boolean,
+        val pendingDownloadTarget: PendingDownloadTarget?,
+        val downloadAllPreview: DownloadAllPreview?
+    )
 
     private data class CatalogBundle(
         val reciters: List<ReciterItem>,
@@ -264,24 +296,9 @@ class TilawaViewModel(
         }
     }
 
-    fun setStorageMode(mode: StorageMode) {
-        viewModelScope.launch {
-            preferences.setStorageMode(mode)
-        }
-    }
-
     fun setEqualizerPreset(preset: com.example.ui.i18n.EqualizerPreset) {
         viewModelScope.launch {
             preferences.setEqualizerPreset(preset)
-        }
-    }
-
-    fun setSafFolder(uri: Uri) {
-        viewModelScope.launch {
-            val context = getApplication<Application>()
-            val doc = DocumentFile.fromTreeUri(context, uri)
-            val displayName = doc?.name?.takeIf { it.isNotBlank() } ?: uri.lastPathSegment ?: "Folder"
-            preferences.setSafFolder(uri.toString(), displayName)
         }
     }
 
@@ -369,13 +386,11 @@ class TilawaViewModel(
     fun cycleRepeatMode() = playerController.cycleRepeatMode()
     fun stopPlayer() = playerController.stopAndClear()
 
-    fun downloadSurah(reciter: ReciterItem, moshaf: MoshafItem, surah: SurahInfo) {
-        viewModelScope.launch {
-            downloadManager.enqueueSurah(reciter, moshaf, surah, uiState.value.settings)
-        }
+    fun requestDownloadSurah(reciter: ReciterItem, moshaf: MoshafItem, surah: SurahInfo) {
+        _pendingDownloadTarget.value = PendingDownloadTarget.SingleSurah(reciter, moshaf, surah)
     }
 
-    fun downloadCurrentTrack() {
+    fun requestDownloadCurrentTrack() {
         val track = playbackState.value.currentTrack ?: return
         val state = uiState.value
         val reciter = state.reciters.firstOrNull { it.id == track.reciterId } ?: return
@@ -385,15 +400,43 @@ class TilawaViewModel(
         } else {
             state.suwarMap[track.surahId] ?: SurahInfo(track.surahId, track.surahName, 0, 0, false)
         }
-        downloadSurah(reciter, moshaf, surah)
+        requestDownloadSurah(reciter, moshaf, surah)
     }
 
-    fun requestDownloadAllPreview(reciter: ReciterItem, moshaf: MoshafItem) {
+    fun requestDownloadAllDestination(reciter: ReciterItem, moshaf: MoshafItem) {
+        _pendingDownloadTarget.value = PendingDownloadTarget.AllSurahs(reciter, moshaf)
+    }
+
+    fun dismissDownloadDestination() {
+        _pendingDownloadTarget.value = null
+    }
+
+    fun onDownloadDestinationSelected(destination: StorageMode) {
+        val target = _pendingDownloadTarget.value ?: return
+        _pendingDownloadTarget.value = null
+        when (target) {
+            is PendingDownloadTarget.SingleSurah -> {
+                viewModelScope.launch {
+                    downloadManager.enqueueSurah(target.reciter, target.moshaf, target.surah, destination)
+                }
+            }
+            is PendingDownloadTarget.AllSurahs -> {
+                prepareDownloadAllPreview(target.reciter, target.moshaf, destination)
+            }
+        }
+    }
+
+    private fun prepareDownloadAllPreview(
+        reciter: ReciterItem,
+        moshaf: MoshafItem,
+        destination: StorageMode
+    ) {
         val state = uiState.value
         val completedIds = state.downloads
             .filter {
                 it.reciterId == reciter.id &&
                     it.moshafId == moshaf.id &&
+                    it.storageMode == destination.code &&
                     it.status == DownloadStatus.COMPLETED &&
                     downloadManager.isLocalUriAccessible(it.localUri)
             }
@@ -409,6 +452,7 @@ class TilawaViewModel(
         _downloadAllPreview.value = DownloadAllPreview(
             reciter = reciter,
             moshaf = moshaf,
+            destination = destination,
             missingCount = missingIds.size,
             estimatedBytes = 0L,
             isEstimating = true
@@ -421,7 +465,11 @@ class TilawaViewModel(
                 suwarMap = state.suwarMap
             )
             _downloadAllPreview.update { current ->
-                if (current != null && current.reciter.id == reciter.id && current.moshaf.id == moshaf.id) {
+                if (current != null &&
+                    current.reciter.id == reciter.id &&
+                    current.moshaf.id == moshaf.id &&
+                    current.destination == destination
+                ) {
                     current.copy(estimatedBytes = estimate, isEstimating = false)
                 } else {
                     current
@@ -443,7 +491,7 @@ class TilawaViewModel(
                 reciter = preview.reciter,
                 moshaf = preview.moshaf,
                 suwarMap = state.suwarMap,
-                settings = state.settings
+                destination = preview.destination
             )
         }
     }
@@ -454,7 +502,7 @@ class TilawaViewModel(
 
     fun resumeDownload(key: String) {
         viewModelScope.launch {
-            downloadManager.resumeDownload(key, uiState.value.settings.safTreeUri)
+            downloadManager.resumeDownload(key)
         }
     }
 
@@ -464,7 +512,7 @@ class TilawaViewModel(
 
     fun resumeAllDownloads() {
         viewModelScope.launch {
-            downloadManager.resumeAllPausedOrFailed(uiState.value.settings.safTreeUri)
+            downloadManager.resumeAllPausedOrFailed()
         }
     }
 

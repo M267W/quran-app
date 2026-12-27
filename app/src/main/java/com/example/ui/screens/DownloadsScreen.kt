@@ -149,11 +149,10 @@ fun DownloadsScreen(
                                 )
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(
-                                        text = if (uiState.settings.storageMode == StorageMode.SAF && !uiState.settings.safFolderName.isNullOrBlank()) {
-                                            strings.folderSelected(uiState.settings.safFolderName)
-                                        } else {
-                                            strings.storageInternal
-                                        },
+                                        text = strings.downloadsLocationSummary(
+                                            uiState.internalCompletedCount,
+                                            uiState.phoneCompletedCount
+                                        ),
                                         style = MaterialTheme.typography.labelLarge,
                                         color = MaterialTheme.colorScheme.onPrimaryContainer
                                     )
@@ -315,8 +314,13 @@ fun DownloadsScreen(
                                             fontWeight = FontWeight.Bold,
                                             color = MaterialTheme.colorScheme.onSurface
                                         )
+                                        val locationLabel = if (dl.storageMode == StorageMode.PHONE_MUSIC.code) {
+                                            strings.storagePhone
+                                        } else {
+                                            strings.storageInternal
+                                        }
                                         Text(
-                                            text = "${dl.moshafName} • ${QuranUrlBuilder.formatBytes(dl.totalBytes.coerceAtLeast(dl.downloadedBytes))}",
+                                            text = "$locationLabel • ${dl.moshafName} • ${QuranUrlBuilder.formatBytes(dl.totalBytes.coerceAtLeast(dl.downloadedBytes))}",
                                             style = MaterialTheme.typography.bodySmall,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                                             maxLines = 1,

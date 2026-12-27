@@ -79,8 +79,6 @@ fun ReciterDetailScreen(
     suwarMap: Map<Int, SurahInfo>,
     downloads: List<DownloadEntity>,
     playback: PlaybackUiState,
-    storageMode: StorageMode,
-    safFolderName: String?,
     downloadAllPreview: DownloadAllPreview?,
     onBack: () -> Unit,
     onToggleFavorite: (Int) -> Unit,
@@ -384,10 +382,10 @@ fun ReciterDetailScreen(
 
     // Confirm Download All Dialog
     downloadAllPreview?.let { preview ->
-        val destLabel = if (storageMode == StorageMode.SAF && !safFolderName.isNullOrBlank()) {
-            "$safFolderName / ${QuranUrlBuilder.sanitizeFileName(preview.reciter.name)}"
+        val destLabel = if (preview.destination == StorageMode.PHONE_MUSIC) {
+            "${strings.storagePhone} (Music/)"
         } else {
-            "${strings.storageInternal} / ${QuranUrlBuilder.sanitizeFileName(preview.reciter.name)}"
+            strings.storageInternal
         }
         AlertDialog(
             onDismissRequest = onDismissDownloadAll,

@@ -2,25 +2,31 @@ package com.example.download
 
 import android.app.NotificationChannel
 import android.app.NotificationManager
+import android.content.ContentValues
 import android.content.Context
 import android.content.pm.ServiceInfo
+import android.media.MediaScannerConnection
 import android.net.Uri
 import android.os.Build
+import android.os.Environment
+import android.provider.MediaStore
 import androidx.core.app.NotificationCompat
-import androidx.documentfile.provider.DocumentFile
 import androidx.work.CoroutineWorker
 import androidx.work.ForegroundInfo
 import androidx.work.WorkerParameters
 import com.example.R
 import com.example.TilawaApplication
 import com.example.data.local.DownloadStatus
+import com.example.ui.i18n.StorageMode
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import okhttp3.Request
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.io.IOException
+import kotlin.coroutines.resume
 
 class SurahDownloadWorker(
     appContext: Context,
@@ -72,13 +78,13 @@ class SurahDownloadWorker(
 
                 // If server didn't honor Range or file is already complete
                 if (code == 416 && existingBytes > 0L) {
-                    // Range not satisfiable -> assume file finished
                     val savedUri = finalizeFile(
                         partFile = partFile,
                         folderName = entity.folderName,
                         fileName = entity.fileName,
-                        preferredStorageMode = entity.storageMode,
-                        safTreeUriStr = inputData.getString(KEY_SAF_TREE_URI)
+                        storageMode = entity.storageMode,
+                        surahName = entity.surahName,
+                        reciterName = entity.reciterName
                     )
                     downloadDao.markCompleted(
                         key = key,
@@ -174,8 +180,9 @@ class SurahDownloadWorker(
                     partFile = partFile,
                     folderName = entity.folderName,
                     fileName = entity.fileName,
-                    preferredStorageMode = entity.storageMode,
-                    safTreeUriStr = inputData.getString(KEY_SAF_TREE_URI)
+                    storageMode = entity.storageMode,
+                    surahName = entity.surahName,
+                    reciterName = entity.reciterName
                 )
 
                 val finalTotal = if (totalBytes > 0L) totalBytes else downloadedBytes
@@ -212,38 +219,21 @@ class SurahDownloadWorker(
         }
     }
 
-    private fun finalizeFile(
+    private suspend fun finalizeFile(
         partFile: File,
         folderName: String,
         fileName: String,
-        preferredStorageMode: String,
-        safTreeUriStr: String?
+        storageMode: String,
+        surahName: String,
+        reciterName: String
     ): String {
-        if (preferredStorageMode == "saf" && !safTreeUriStr.isNullOrBlank()) {
-            try {
-                val treeUri = Uri.parse(safTreeUriStr)
-                val rootDoc = DocumentFile.fromTreeUri(applicationContext, treeUri)
-                if (rootDoc != null && rootDoc.canWrite()) {
-                    val reciterDoc = rootDoc.findFile(folderName)?.takeIf { it.isDirectory }
-                        ?: rootDoc.createDirectory(folderName)
-                    if (reciterDoc != null) {
-                        reciterDoc.findFile(fileName)?.delete()
-                        val targetDoc = reciterDoc.createFile("audio/mpeg", fileName)
-                        if (targetDoc != null) {
-                            applicationContext.contentResolver.openOutputStream(targetDoc.uri)?.use { out ->
-                                FileInputStream(partFile).use { input ->
-                                    input.copyTo(out, bufferSize = 32 * 1024)
-                                }
-                                out.flush()
-                            }
-                            partFile.delete()
-                            return targetDoc.uri.toString()
-                        }
-                    }
-                }
-            } catch (_: Exception) {
-                // Fall back to internal app storage below so download effort is never lost
-            }
+        if (storageMode == StorageMode.PHONE_MUSIC.code) {
+            return saveToPublicMusic(
+                partFile = partFile,
+                fileName = fileName,
+                surahName = surahName,
+                reciterName = reciterName
+            )
         }
 
         val internalReciterDir = File(File(applicationContext.filesDir, "quran"), folderName).apply {
@@ -260,6 +250,112 @@ class SurahDownloadWorker(
             partFile.delete()
         }
         return Uri.fromFile(destFile).toString()
+    }
+
+    private suspend fun saveToPublicMusic(
+        partFile: File,
+        fileName: String,
+        surahName: String,
+        reciterName: String
+    ): String {
+        val resolver = applicationContext.contentResolver
+        val musicRelativePath = "${Environment.DIRECTORY_MUSIC}/"
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val collection = MediaStore.Audio.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+
+            // Replace any previous copy created by this app with the same display name in Music/
+            runCatching {
+                resolver.delete(
+                    collection,
+                    "${MediaStore.MediaColumns.RELATIVE_PATH}=? AND ${MediaStore.MediaColumns.DISPLAY_NAME}=?",
+                    arrayOf(musicRelativePath, fileName)
+                )
+            }
+
+            val values = ContentValues().apply {
+                put(MediaStore.MediaColumns.DISPLAY_NAME, fileName)
+                put(MediaStore.MediaColumns.MIME_TYPE, "audio/mpeg")
+                put(MediaStore.MediaColumns.RELATIVE_PATH, musicRelativePath)
+                put(MediaStore.Audio.Media.IS_MUSIC, 1)
+                put(MediaStore.Audio.Media.TITLE, surahName)
+                put(MediaStore.Audio.Media.ARTIST, reciterName)
+                put(MediaStore.MediaColumns.IS_PENDING, 1)
+            }
+
+            val itemUri = resolver.insert(collection, values)
+                ?: throw IllegalStateException("MediaStore failed to create file in Music/")
+
+            try {
+                resolver.openOutputStream(itemUri)?.use { out ->
+                    FileInputStream(partFile).use { input ->
+                        input.copyTo(out, bufferSize = 32 * 1024)
+                    }
+                    out.flush()
+                } ?: throw IllegalStateException("Unable to open output stream for MediaStore URI")
+
+                val doneValues = ContentValues().apply {
+                    put(MediaStore.MediaColumns.IS_PENDING, 0)
+                }
+                resolver.update(itemUri, doneValues, null, null)
+                partFile.delete()
+                return itemUri.toString()
+            } catch (e: Exception) {
+                runCatching { resolver.delete(itemUri, null, null) }
+                throw e
+            }
+        } else {
+            @Suppress("DEPRECATION")
+            val musicDir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MUSIC)
+            if (!musicDir.exists()) musicDir.mkdirs()
+            val destFile = File(musicDir, fileName)
+            if (destFile.exists()) destFile.delete()
+
+            FileInputStream(partFile).use { input ->
+                FileOutputStream(destFile).use { out ->
+                    input.copyTo(out, bufferSize = 32 * 1024)
+                    out.flush()
+                }
+            }
+            partFile.delete()
+
+            val scannedUri = suspendCancellableCoroutine<Uri?> { cont ->
+                MediaScannerConnection.scanFile(
+                    applicationContext,
+                    arrayOf(destFile.absolutePath),
+                    arrayOf("audio/mpeg")
+                ) { _, uri ->
+                    if (cont.isActive) cont.resume(uri)
+                }
+            }
+
+            // Ensure Music app metadata (IS_MUSIC, TITLE, ARTIST) is written on API 24-28
+            if (scannedUri != null) {
+                runCatching {
+                    val meta = ContentValues().apply {
+                        put(MediaStore.Audio.Media.IS_MUSIC, 1)
+                        put(MediaStore.Audio.Media.TITLE, surahName)
+                        put(MediaStore.Audio.Media.ARTIST, reciterName)
+                    }
+                    resolver.update(scannedUri, meta, null, null)
+                }
+                return scannedUri.toString()
+            }
+
+            val fallbackValues = ContentValues().apply {
+                @Suppress("DEPRECATION")
+                put(MediaStore.MediaColumns.DATA, destFile.absolutePath)
+                put(MediaStore.MediaColumns.DISPLAY_NAME, fileName)
+                put(MediaStore.MediaColumns.MIME_TYPE, "audio/mpeg")
+                put(MediaStore.Audio.Media.IS_MUSIC, 1)
+                put(MediaStore.Audio.Media.TITLE, surahName)
+                put(MediaStore.Audio.Media.ARTIST, reciterName)
+            }
+            val inserted = runCatching {
+                resolver.insert(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, fallbackValues)
+            }.getOrNull()
+            return (inserted ?: Uri.fromFile(destFile)).toString()
+        }
     }
 
     private fun createForegroundInfo(
@@ -304,7 +400,6 @@ class SurahDownloadWorker(
     companion object {
         const val CHANNEL_ID = "tilawa_downloads_channel"
         const val KEY_DOWNLOAD_ID = "download_id"
-        const val KEY_SAF_TREE_URI = "saf_tree_uri"
         const val WORK_QUEUE_NAME = "tilawa_download_queue"
     }
 }
