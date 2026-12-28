@@ -298,6 +298,6 @@ class QuranAudioService : MediaSessionService() {
     companion object {
         const val PLAYBACK_CHANNEL_ID = "tilawa_playback_channel"
         const val PLAYBACK_NOTIFICATION_ID = 1001
-        const val LOUDNESS_TARGET_GAIN_MB = 400
+        const val LOUDNESS_TARGET_GAIN_MB = 600
     }
 }
