@@ -6,6 +6,7 @@ import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Intent
 import android.media.audiofx.Equalizer
+import android.media.audiofx.LoudnessEnhancer
 import android.os.Build
 import androidx.annotation.OptIn
 import androidx.media3.common.AudioAttributes
@@ -38,7 +39,9 @@ class QuranAudioService : MediaSessionService() {
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var mediaSession: MediaSession? = null
     private var equalizer: Equalizer? = null
+    private var loudnessEnhancer: LoudnessEnhancer? = null
     private var currentAudioSessionId: Int = C.AUDIO_SESSION_ID_UNSET
+    private var loudnessAudioSessionId: Int = C.AUDIO_SESSION_ID_UNSET
     private var currentPreset: EqualizerPreset = EqualizerPreset.OFF
 
     private val sessionCallback = object : MediaSession.Callback {
@@ -105,11 +108,13 @@ class QuranAudioService : MediaSessionService() {
 
         player.addListener(object : Player.Listener {
             override fun onAudioSessionIdChanged(audioSessionId: Int) {
+                attachLoudnessEnhancer(audioSessionId)
                 attachEqualizerIfNeeded(audioSessionId)
             }
         })
 
         if (player.audioSessionId != C.AUDIO_SESSION_ID_UNSET && player.audioSessionId > 0) {
+            attachLoudnessEnhancer(player.audioSessionId)
             attachEqualizerIfNeeded(player.audioSessionId)
         }
 
@@ -219,6 +224,34 @@ class QuranAudioService : MediaSessionService() {
         equalizer = null
     }
 
+    private fun attachLoudnessEnhancer(audioSessionId: Int) {
+        if (audioSessionId == C.AUDIO_SESSION_ID_UNSET || audioSessionId <= 0) return
+        if (audioSessionId == loudnessAudioSessionId && loudnessEnhancer != null) {
+            runCatching {
+                loudnessEnhancer?.setTargetGain(LOUDNESS_TARGET_GAIN_MB)
+                loudnessEnhancer?.enabled = true
+            }
+            return
+        }
+        releaseLoudnessEnhancer()
+        loudnessAudioSessionId = audioSessionId
+        runCatching {
+            loudnessEnhancer = LoudnessEnhancer(audioSessionId).apply {
+                setTargetGain(LOUDNESS_TARGET_GAIN_MB)
+                enabled = true
+            }
+        }
+    }
+
+    private fun releaseLoudnessEnhancer() {
+        runCatching {
+            loudnessEnhancer?.enabled = false
+            loudnessEnhancer?.release()
+        }
+        loudnessEnhancer = null
+        loudnessAudioSessionId = C.AUDIO_SESSION_ID_UNSET
+    }
+
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaSession? {
         return mediaSession
     }
@@ -233,6 +266,7 @@ class QuranAudioService : MediaSessionService() {
     }
 
     override fun onDestroy() {
+        releaseLoudnessEnhancer()
         releaseEqualizer()
         serviceScope.cancel()
         mediaSession?.run {
@@ -264,5 +298,6 @@ class QuranAudioService : MediaSessionService() {
     companion object {
         const val PLAYBACK_CHANNEL_ID = "tilawa_playback_channel"
         const val PLAYBACK_NOTIFICATION_ID = 1001
+        const val LOUDNESS_TARGET_GAIN_MB = 400
     }
 }
